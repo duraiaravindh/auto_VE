@@ -22,9 +22,11 @@ LUMA = (0.2126, 0.7152, 0.0722)
 
 
 def picture_chain(grade):
-    """Filters that turn video into the JPEG the browser reads: full range BT.601, whatever the source."""
+    """Filters that turn video into the JPEG the browser reads: full range BT.601, whatever the source.
+    Optional "clarity" sharpens local contrast (B-roll); "lift" raises (+) or deepens (-) the blacks."""
     if not grade:
         return "format=yuvj420p"
+    grade = {"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "warmth": 0.0, **grade}
     s, gain = grade["saturation"], grade["brightness"]
     tint = (1 + grade["warmth"] / 2, 1, 1 - grade["warmth"] / 2)
     # brightness, warmth and saturation in one matrix, then contrast around mid grey, all in RGB
@@ -32,7 +34,10 @@ def picture_chain(grade):
     cells = [f"{names[i]}{names[j]}={gain * tint[i] * (LUMA[j] * (1 - s) + (s if i == j else 0)):.5f}" for i in range(3) for j in range(3)]
     curve = f"clip((val-128)*{grade['contrast']}+128,0,255)"
     return ("scale=in_color_matrix=bt709:in_range=tv,format=gbrp,colorchannelmixer=" + ":".join(cells)
-            + f",lutrgb=r='{curve}':g='{curve}':b='{curve}',scale=out_color_matrix=bt470bg:out_range=pc,format=yuvj420p")
+            + f",lutrgb=r='{curve}':g='{curve}':b='{curve}'"
+            + (f",curves=all='0/{max(grade['lift'], 0) / 255:.3f} {0.25 + min(grade['lift'], 0) / 255:.3f}/0.25 1/1'" if grade.get("lift") else "")
+            + (f",unsharp=13:13:{grade['clarity']:.2f}:5:5:0" if grade.get("clarity") else "")
+            + ",scale=out_color_matrix=bt470bg:out_range=pc,format=yuvj420p")
 
 
 def main():
@@ -40,7 +45,10 @@ def main():
         data = json.load(f)
     shutil.rmtree(SEQ, ignore_errors=True)
     os.makedirs(f"{SEQ}/base")
-    chain = picture_chain(data.get("grade"))
+    grade = data.get("grade") or {}
+    split = "face" in grade or "broll" in grade
+    chain = picture_chain(grade.get("face") if split else grade)
+    broll_chain = picture_chain(grade.get("broll") if split else grade)
 
     # speaker frames: only where the speaker can be seen, named by their frame number in the Reel
     ranges = [(round(b["start"] * FPS), round(b["end"] * FPS)) for b in data["beats"] if b["type"] in ("head", "split")]
@@ -53,11 +61,12 @@ def main():
         raise SystemExit(f"speaker frames: wanted {want}, got {have}")
 
     # picture frames: each beat's own stretch of its clip, resampled to 30 fps, numbered from 0
-    def pictures(name, clip, start, count):
+    def pictures(name, clip, start, count, speed=1.0):
         folder = f"{SEQ}/{name}"
         os.makedirs(folder)
+        ramp = f"setpts=PTS/{speed},"if speed != 1.0 else ""
         subprocess.run([FF, "-v", "error", "-y", "-ss", str(start), "-i", f"{REMOTION}/public/broll/{clip}.mp4", "-an",
-                        "-vf", f"fps={FPS},{chain}", "-frames:v", str(count), "-start_number", "0", "-q:v", "2", f"{folder}/%05d.jpg"], check=True)
+                        "-vf", f"{ramp}fps={FPS},{broll_chain}", "-frames:v", str(count), "-start_number", "0", "-q:v", "2", f"{folder}/%05d.jpg"], check=True)
         got = len(glob.glob(f"{folder}/*.jpg"))
         if got != count:
             raise SystemExit(f"{name} ({clip}): wanted {count} frames, got {got}")
@@ -74,7 +83,7 @@ def main():
         first = round(b["end"] * FPS) - round(b["start"] * FPS)
         # clipFrames holds the last good frame, when the clip cuts to something else too soon
         first = min(first, b.get("clipFrames", first))
-        pictures(f"b{i}", b["clip"], b["clipStart"], first)
+        pictures(f"b{i}", b["clip"], b["clipStart"], first, b.get("speed", 1.0))
         b["seq"], b["frames"] = f"b{i}", first
         if b.get("clip2"):
             second = round(b["end"] * FPS) - round(b["secondAt"] * FPS)

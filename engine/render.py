@@ -13,9 +13,51 @@ def zoom_scale(amount, direction, start, length):
     return f"scale=w='2*trunc(540*{z})':h='2*trunc(960*{z})':eval=frame:flags=lanczos,crop=1080:1920"
 
 
-def graph(shots, ass_path, audio_filter, fps, review=False, exact=False, pre="", shot_filter=None, mask=None, broll=None, hflip=False, bed=None, source_filter=""):
+STAGE_FROM = 12  # more shots than this are cut one by one (stage), not as branches of one graph
+
+
+def stage(source, shots, fps, folder, hflip=False, source_filter="", shot_filter=None):
+    """Cuts and frames every shot in its own short FFmpeg run, then joins them without re-encoding.
+
+    One graph that trims dozens of shots from the same input stalls FFmpeg (every branch holds
+    frames), so an edit with many shots is staged first. The joined file then plays the part of
+    the concatenated shots in graph(staged=True). Same shot list, same file: it is reused."""
+    import hashlib
+    import json
+    extras = [shot_filter(s) if shot_filter else "" for s in shots]
+    key = hashlib.md5(json.dumps([source, os.path.getmtime(source), [(s["in"], s["out"], s["crop"]) for s in shots],
+                                  hflip, source_filter, extras]).encode()).hexdigest()[:10]
+    work = os.path.join(folder, "stage").replace("\\", "/")
+    out = f"{work}/joined-{key}.mkv"
+    if os.path.exists(out):
+        return out
+    os.makedirs(work, exist_ok=True)
+    for old in os.listdir(work):
+        os.remove(os.path.join(work, old))
+    names = []
+    for i, (s, extra) in enumerate(zip(shots, extras)):
+        w, h, x, y = s["crop"]
+        a, z = round(s["in"] * fps), round(s["out"] * fps)
+        seconds = (z - a) / fps
+        name = f"{work}/shot{i:03d}.mkv"
+        run("ffmpeg", "-v", "error", "-y", "-ss", f"{a / fps:.6f}", "-i", source, "-frames:v", str(z - a),
+            "-vf", f"{'hflip,' if hflip else ''}crop={w}:{h}:{x}:{y},scale=1080:1920:flags=lanczos,setsar=1"
+                   f"{(',' + source_filter) if source_filter else ''}{extra},fps={fps}",
+            "-af", f"apad,atrim=0:{seconds:.6f},afade=t=in:d=0.008,afade=t=out:st={seconds - 0.008:.6f}:d=0.008",
+            "-c:v", "libx264", "-crf", "10", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "pcm_s16le", "-ar", "48000", name)
+        names.append(name)
+    with open(f"{work}/list.txt", "w", encoding="utf-8") as f:
+        f.writelines(f"file '{os.path.basename(n)}'\n" for n in names)
+    run("ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", f"{work}/list.txt", "-c", "copy", out)
+    for n in names:
+        os.remove(n)
+    return out
+
+
+def graph(shots, ass_path, audio_filter, fps, review=False, exact=False, pre="", shot_filter=None, mask=None, broll=None, hflip=False, bed=None, source_filter="", staged=False):
     parts, labels = [], ""
-    for i, s in enumerate(shots):
+    for i, s in enumerate(() if staged else shots):
         w, h, x, y = s["crop"]
         crop = f"{'hflip,' if hflip else ''}crop={w}:{h}:{x}:{y},"
         note = ""
@@ -62,8 +104,10 @@ def graph(shots, ass_path, audio_filter, fps, review=False, exact=False, pre="",
                  f"amovie={bed},aformat=sample_rates=48000:channel_layouts=stereo[bd];"
                  f"[vo][bd]amix=inputs=2:duration=first:normalize=0,"
                  f"alimiter=limit=0.87:attack=2:release=60:level=false:latency=true[a]")
+    joined = ("[0:v]setpts=PTS-STARTPTS[vc];[0:a]asetpts=PTS-STARTPTS[ac];" if staged
+              else f"{labels}concat=n={len(shots)}:v=1:a=1[vc][ac];")
     return "".join(parts) + (
-        f"{labels}concat=n={len(shots)}:v=1:a=1[vc][ac];"
+        f"{joined}"
         f"{picture},{pre}ass={ass_path}:fontsdir={fontsdir}{guides},format=yuv420p[v];{sound}"
     )
 

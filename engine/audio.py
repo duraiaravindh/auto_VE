@@ -6,7 +6,9 @@ from common import run
 
 
 def chain(a):
+    # optional: two click-removal passes for mic rub or cable crackle, before anything else touches the voice
     return (
+        ("adeclick,adeclick=t=1.5," if a.get("declick") else "") +
         f"highpass=f={a['highpass_hz']},"
         f"afftdn=nr={a['denoise_nr']}:nf={a['denoise_floor']},"
         f"equalizer=f=250:t=q:w=1.2:g={a['mud_db']},"

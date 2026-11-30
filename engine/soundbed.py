@@ -145,6 +145,82 @@ def _type(rng):
     return y / np.max(np.abs(y))
 
 
+def _thud(rng):
+    """A stone landing in glass: a deep knock with a short glassy ring."""
+    n = int(0.5 * SR)
+    t = np.arange(n) / SR
+    knock = np.sin(2 * np.pi * (95 * t + 40 * (1 - np.exp(-t * 30)) / 30)) * np.exp(-t * 22)
+    ring = sum(np.sin(2 * np.pi * f * t) * np.exp(-t * d) for f, d in ((1180, 26), (1730, 34), (2610, 40))) * 0.18
+    click = rng.standard_normal(n) * np.exp(-t * 400) * 0.6
+    y = knock + ring + click
+    return y / np.max(np.abs(y))
+
+
+def _pour(rng, seconds=1.8):
+    """Sand pouring: dense fine grains, swelling in and thinning out."""
+    n = int(seconds * SR)
+    t = np.arange(n) / SR
+    grains = rng.standard_normal(n) * (rng.random(n) < 0.18)
+    grains = grains - np.convolve(grains, np.ones(6) / 6, mode="same")
+    hiss = np.convolve(rng.standard_normal(n), np.ones(3) / 3, mode="same") * 0.25
+    env = np.minimum(t / 0.25, 1) * np.minimum((seconds - t) / 0.5, 1)
+    y = (grains + hiss) * env
+    return y / np.max(np.abs(y))
+
+
+def _tick(rng, seconds=2.0, bpm=120):
+    """A soft clock-like pulse."""
+    n = int(seconds * SR)
+    y = np.zeros(n)
+    size = int(0.012 * SR)
+    tk = np.sin(2 * np.pi * 2400 * np.arange(size) / SR) * np.exp(-np.arange(size) / (0.0025 * SR))
+    step = int(60 / bpm * SR)
+    for i, pos in enumerate(range(0, n - size, step)):
+        y[pos:pos + size] += tk * (1.0 if i % 2 == 0 else 0.6)
+    return y / np.max(np.abs(y))
+
+
+def _brake(rng):
+    """A record slowing to a stop: a falling pitch that drops away."""
+    n = int(0.7 * SR)
+    t = np.arange(n) / SR
+    f = 420 * np.exp(-t * 3.8)
+    y = (np.sin(2 * np.pi * np.cumsum(f) / SR) + 0.4 * np.sin(4 * np.pi * np.cumsum(f) / SR)) * np.exp(-t * 2.2)
+    y += np.convolve(rng.standard_normal(n), np.ones(40) / 40, mode="same") * np.exp(-t * 5) * 3
+    return y / np.max(np.abs(y))
+
+
+def _riser(rng, seconds=1.2):
+    """Air rising into a moment."""
+    n = int(seconds * SR)
+    t = np.arange(n) / SR
+    y = _whoosh(rng, seconds, 300, 7000) * (t / seconds) ** 1.6
+    return y / np.max(np.abs(y))
+
+
+def _subdrop():
+    """A deep falling bass hit, for a hook's first frame."""
+    n = int(1.4 * SR)
+    t = np.arange(n) / SR
+    f = 30 + 70 * np.exp(-t * 4)
+    y = np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * 2.4) * np.minimum(t / 0.01, 1)
+    return y / np.max(np.abs(y))
+
+
+def _crowd(rng, seconds=4.0):
+    """A stadium roar made from noise: many voices as band-limited noise that swells, with slow surges.
+    Original, so no recorded crowd or broadcast audio is used."""
+    n = int(seconds * SR)
+    t = np.arange(n) / SR
+    noise = rng.standard_normal(n)
+    # band-limit to the voice range: a wide low-pass minus a short one leaves roughly 250-2500 Hz
+    body = np.convolve(noise, np.ones(9) / 9, mode="same") - np.convolve(noise, np.ones(90) / 90, mode="same")
+    surge = 1 + 0.35 * np.sin(2 * np.pi * 0.55 * t + rng.random() * 6) + 0.2 * np.sin(2 * np.pi * 1.3 * t)
+    env = np.minimum(t / 0.9, 1) ** 2 * np.minimum((seconds - t) / 1.2, 1).clip(0, 1)
+    y = body * surge * env
+    return y / np.max(np.abs(y))
+
+
 def _place(bed, sound, at, level_db):
     start = int(at * SR)
     if start < 0:
@@ -214,6 +290,11 @@ def build(fx, shots, total, folder, add):
         keys += [(a - 1.0, cfg["music_db"]), (a, cfg["music_db"] + cfg["calm_db"]), (b, cfg["music_db"] + cfg["calm_db"]), (b + 1.5, cfg["music_db"])]
     keys += [(total - 3.0, cfg["music_db"]), (total - 1.0, cfg["music_db"] + cfg["end_db"]), (total, cfg["music_db"] + cfg["end_db"])]
     gain = 10 ** (ramp([k[0] for k in keys], [k[1] for k in keys]) / 20)
+    # optional music cuts: the music stops dead (a stop sound can sit on the cut) and comes back in softly
+    for a, b in cfg.get("music_cuts", []):
+        out_gain = np.clip((a + 0.04 - t) / 0.04, 0, 1)
+        back = np.clip((t - b) / 0.6, 0, 1)
+        gain = gain * np.where(t < a, 1, np.where(t > b, back, out_gain))
     edge = np.minimum(t / cfg["fade_in"], 1) * np.minimum((total - t) / cfg["fade_out"], 1).clip(0, 1)
     bed = music * (gain * edge)[:, None]
 
@@ -221,7 +302,11 @@ def build(fx, shots, total, folder, add):
     items, _ = _sfx_times(fx, shots, total)
     extra = {}
     for kind, make, lead, seconds in (("crackle", lambda: _crackle(rng), 0.0, 2.2), ("boom", _boom, 0.0, 1.6), ("whistle", _whistle, 0.9, 0.9),
-                                      ("shimmer", lambda: _shimmer(rng), 0.0, 1.2), ("type", lambda: _type(rng), 0.0, 0.75)):
+                                      ("shimmer", lambda: _shimmer(rng), 0.0, 1.2), ("type", lambda: _type(rng), 0.0, 0.75),
+                                      ("thud", lambda: _thud(rng), 0.0, 0.5), ("pour", lambda: _pour(rng), 0.0, 1.8),
+                                      ("tick", lambda: _tick(rng), 0.0, 2.0), ("brake", lambda: _brake(rng), 0.0, 0.7),
+                                      ("riser", lambda: _riser(rng), 1.2, 1.2), ("subdrop", _subdrop, 0.0, 1.4),
+                                      ("crowd", lambda: _crowd(rng), 0.0, 4.0)):
         if any(k == kind for _, k in items):
             extra[kind] = (make(), lead, seconds)
     bad = []

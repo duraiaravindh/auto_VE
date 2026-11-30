@@ -11,6 +11,7 @@ import {
 	staticFile,
 	useCurrentFrame,
 } from 'remotion';
+import {Doodle, KeywordCaption, ScribbleCaption, StackTitle, TornPaper, WavyPlayer, WordCaption} from './Styles';
 
 // Shared by every story: each Reel supplies its beats as data.
 // The reel5 system: yellow condensed headlines, script kickers, grid paper with white-framed
@@ -33,6 +34,8 @@ const fonts: [string, string, FontFaceDescriptors?][] = [
 	['Montserrat', 'fonts/Montserrat-ExtraBold.ttf', {weight: '800'}],
 	['Baloo', 'fonts/Baloo2-Variable.ttf', {weight: '400 800'}],
 	['SpecialElite', 'fonts/SpecialElite-Regular.ttf'],
+	['PoppinsBlack', 'fonts/Poppins-Black.ttf', {weight: '900'}],
+	['PoppinsXB', 'fonts/Poppins-ExtraBold.ttf', {weight: '800'}],
 ];
 
 // Type follows the story's mood. A beat with no theme keeps the brand look: yellow Anton.
@@ -99,6 +102,7 @@ const moodFilter = (b: Beat, f: number, frames: number) => {
 	if (b.mood === 'fade') return `saturate(${interpolate(f, [0, frames], [1, 0.25], clamp)}) brightness(${interpolate(f, [0, frames], [1, 0.72], clamp)})`;
 	if (b.mood === 'past') return 'sepia(.22) saturate(1.02) contrast(1.02)';
 	if (b.mood === 'now') return 'contrast(1.08) saturate(1.12)';
+	if (b.mood === 'tense') return 'saturate(.85) contrast(1.06)';
 	if (b.mood === 'film') return `sepia(.62) contrast(1.06) saturate(.92) brightness(${(0.965 + random(`fl${b.start}${f}`) * 0.07).toFixed(3)})`;
 	return undefined;
 };
@@ -113,7 +117,7 @@ const Clip: React.FC<{b: Beat; f: number}> = ({b, f}) => {
 		<>
 			<Img
 				src={staticFile(`seq/${b.seq}/${pad(Math.min(f, (b.frames ?? 1) - 1))}.jpg`)}
-				style={{position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', objectPosition: `50% ${b.focusY ?? 50}%`, transform: `scale(${push * (b.zoom ?? 1)})`, transformOrigin: through ? '48% 50%' : b.zoom ? '50% 30%' : undefined, filter: [moodFilter(b, f, frames), b.amber ? 'sepia(.95) saturate(1.7) hue-rotate(-8deg) contrast(1.05) brightness(1.05)' : ''].join(' ').trim() || undefined}}
+				style={{position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', objectPosition: `50% ${b.focusY ?? 50}%`, transform: `scale(${push * (b.zoom ?? 1)})`, transformOrigin: b.origin ?? (through ? '48% 50%' : b.zoom ? '50% 30%' : undefined), filter: [moodFilter(b, f, frames), b.amber ? 'sepia(.95) saturate(1.7) hue-rotate(-8deg) contrast(1.05) brightness(1.05)' : ''].join(' ').trim() || undefined}}
 			/>
 			{/* the past looks like an old TV: faint scanlines and darker corners */}
 			{b.mood === 'past' ? <AbsoluteFill style={{background: 'radial-gradient(circle at 50% 48%, rgba(0,0,0,0) 52%, rgba(24,12,0,.42) 100%), repeating-linear-gradient(rgba(0,0,0,.075) 0 3px, rgba(0,0,0,0) 3px 7px)'}} /> : null}
@@ -479,11 +483,17 @@ export const Story: React.FC<{data: any}> = ({data}) => {
 		const force = (1 - f / 15) * 26;
 		moving.transform = `translate(${(random(`shx${frame}`) - 0.5) * force}px, ${(random(`shy${frame}`) - 0.5) * force}px) scale(1.03)`;
 	}
+	if (b?.tremor) {
+		const amp = 5;
+		moving.transform = `translate(${Math.sin(frame * 1.7) * amp + (random(`tx${frame}`) - 0.5) * amp}px, ${Math.cos(frame * 2.3) * amp + (random(`ty${frame}`) - 0.5) * amp}px) scale(1.02)`;
+	}
 	// a held pause: the last frame before it stays on screen with a slow push, so no footage repeats
 	const hold0 = b?.freeze ? Math.round(b.freeze[0] * FPS) : 0;
 	const hold1 = b?.freeze ? Math.round(b.freeze[1] * FPS) : 0;
 	const held = !!b?.freeze && frame >= hold0 && frame < hold1;
-	const settle = b && b.type === 'head' && !b.calm ? interpolate(f, [0, 7], [1.045, 1], {...clamp, easing: (x) => 1 - Math.pow(1 - x, 3)}) : 1;
+	const settle = b && b.push
+		? interpolate(f, [0, Math.min((b.end - b.start) * FPS, b.push[2] ?? 75)], [b.push[0], b.push[1]], {...clamp, easing: (x) => 1 - Math.pow(1 - x, 3)})
+		: b && b.type === 'head' && !b.calm ? interpolate(f, [0, 7], [1.045, 1], {...clamp, easing: (x) => 1 - Math.pow(1 - x, 3)}) : 1;
 	const leak = data.beats.find((x: any) => x.leak && frame >= Math.round(x.start * FPS) - 4 && frame < Math.round(x.start * FPS) + 6);
 	if (!ready) return <AbsoluteFill style={{background: 'black'}} />;
 	return (
@@ -503,12 +513,24 @@ export const Story: React.FC<{data: any}> = ({data}) => {
 			{b && b.petals ? <Petals f={f} /> : null}
 			{b && b.rockets ? <Rockets f={f} seed={b.rockets} /> : null}
 			{b && (b.type === 'full' || b.type === 'wide') ? <Headline b={b} f={f} top={b.top} /> : null}
-			{b && b.type === 'head' ? <Headline b={b} f={f} /> : null}
+			{b && b.type === 'head' ? <Headline b={b} f={f} top={b.top} /> : null}
 			{b && b.sparks ? <Sparks f={f} seed={b.sparks} y={b.sparkY ?? 400} /> : null}
+			{/* additional styles, each only when a story or beat asks for it */}
+			{b && b.stack ? <StackTitle lines={b.stack} f={f} accent={b.dot ?? data.dot} top={b.stackTop} bottom={b.type === 'head' && data.face ? data.face.top : undefined} /> : null}
+			{b && b.icon ? (b.type === 'head' && data.face
+				// on a face shot the icon sits beside the head, on the wall
+				? <Doodle name={b.icon} f={f} x={Math.min(895, data.face.right + 115)} y={data.face.top + 70} scale={0.85} accent={data.accent} />
+				: <Doodle name={b.icon} f={f} y={b.iconY ?? ((b.captions ?? data.captions) === 'scribble' ? 1265 : 1330)} scale={0.85} accent={data.accent} />) : null}
 			</AbsoluteFill>
 			{b && b.flash && f < 5 ? <AbsoluteFill style={{background: 'white', opacity: interpolate(f, [0, 5], [0.85, 0], clamp)}} /> : null}
 			{leak ? <Leak f={frame - (Math.round(leak.start * FPS) - 4)} /> : null}
-			<Subtitle t={t} beat={b} split={split} />
+			{([] as any[]).concat(data.player ?? []).filter((pl: any) => t >= pl.from && t < pl.to).map((pl: any) => <WavyPlayer key={pl.from} f={frame - Math.round(pl.from * FPS)} t={t} total={data.total} title={pl.title} artist={pl.artist} bpm={pl.beat ? data.bpm : undefined} y={pl.y} accent={data.accent} />)}
+			{b && b.noSub ? null : (b?.captions ?? data.captions) === 'word' ? <WordCaption t={t} phrases={data.phrases} ink={b && (b.type === 'cream' || b.type === 'frame')} top={data.wordTop ?? Math.max(1250, data.face ? data.face.bottom + 10 : 1250)} lower={data.lower} />
+				: (b?.captions ?? data.captions) === 'keyword' ? <KeywordCaption t={t} phrases={data.phrases} keys={data.keys} accent={data.accent} instant={data.anchored} ink={b && (b.type === 'cream' || b.type === 'frame')} top={data.keywordTop ?? Math.max(1260, data.face ? data.face.bottom + 8 : 1260)} />
+				: (b?.captions ?? data.captions) === 'scribble' ? <ScribbleCaption t={t} phrases={data.phrases} keys={b?.keys ?? data.keys} accent={data.accent}
+					y={b?.type === 'head' && data.face ? (220 + data.face.top) / 2 : data.scribbleY ?? 1030} ry={b?.type === 'head' && data.face ? Math.min(150, (data.face.top - 220) / 2 - 12) : 150} />
+				: <Subtitle t={t} beat={b} split={split} />}
+			{b && b.tear ? <TornPaper f={f} seed={String(b.start)} /> : null}
 		</AbsoluteFill>
 		</Story$.Provider>
 	);

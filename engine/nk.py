@@ -111,15 +111,21 @@ def write_plan(folder, decisions, shots, phrases, total, duration, edit):
         f.write("\n".join(lines) + "\n")
 
 
-def make_graph(edit, shots, ass, af, review=False):
+def shot_filter(edit, shots):
     layer = edit.get("_layer")
     limit = layer["limits"]["max_zoom"] if layer else 1.20
-    filt = (lambda s: effects.snap_filter(s, layer, edit["_protected"])
+    return (lambda s: effects.snap_filter(s, layer, edit["_protected"])
             + effects.zoom_filter(s, shots.index(s), layer, edit["_protected"], limit)) if layer else None
+
+
+def make_graph(edit, shots, ass, af, review=False):
+    layer = edit.get("_layer")
+    staged = edit.get("_staged", False)  # shots already cut, framed and joined by render.stage
     return render.graph(shots, ass, af, edit["fps"], review=review, exact=edit.get("exact_trims", False),
-                        pre=effects.pre_filters(layer), shot_filter=filt, mask=edit.get("_mask"),
-                        broll=effects.broll_clips(layer), hflip=edit.get("hflip", False),
-                        bed=(layer or {}).get("_bed"), source_filter=edit.get("source_filter", ""))
+                        pre=effects.pre_filters(layer), shot_filter=shot_filter(edit, shots), mask=edit.get("_mask"),
+                        broll=effects.broll_clips(layer), hflip=edit.get("hflip", False) and not staged,
+                        bed=(layer or {}).get("_bed"), source_filter="" if staged else edit.get("source_filter", ""),
+                        staged=staged)
 
 
 def print_ass_checks(ass, cues, edit):
@@ -155,6 +161,12 @@ def main():
     edit, folder, source, cues, decisions, shots, phrases, total, duration = build(edit_path)
     ass = os.path.join(folder, "captions.ass").replace("\\", "/")
     review_dir = edit["review_dir"]
+    if len(shots) > render.STAGE_FROM and command in ("plan", "preview", "length", "render", "base"):
+        # many shots: cut them one by one first, then the graph reads the joined file
+        print(f"{len(shots)} shots: staging them one by one")
+        source = render.stage(source, shots, edit["fps"], folder, edit.get("hflip", False),
+                              edit.get("source_filter", ""), shot_filter(edit, shots))
+        edit["_staged"] = True
 
     if command == "plan":
         write_plan(folder, decisions, shots, phrases, total, duration, edit)
@@ -163,7 +175,7 @@ def main():
             json.dump({"chain": audio.chain(edit["audio"]), "first_pass": m, "second_pass_type": audio.verify_linear(source, edit["audio"], m), "source_peak": audio.clipping_report(source)}, f, indent=1)
         final_graph = make_graph(edit, shots, ass, audio.final_filter(edit["audio"], m))
         render.validate_graph(source, final_graph, os.path.join(folder, "filter_graph.txt"))
-        print(framing.check_max_zoom(shots))
+        print(framing.check_max_zoom(shots, edit["_layer"]["limits"]["max_zoom"] if edit.get("_layer") else 1.20))
         print_ass_checks(ass, cues, edit)
         print(f"plan ok: {len(shots)} shots, {len(phrases)} captions, {total:.2f}s of {duration:.2f}s. Graph validated (no video written).")
     elif command == "still":

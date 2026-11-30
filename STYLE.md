@@ -117,6 +117,24 @@ Mix these so the picture keeps changing:
 - Run full QC, then save the final to `5_exports/`
 - Never overwrite raw footage or earlier exports
 
+## Additional styles
+Ready to use, all off by default. Pick them per story to suit its theme. Story-wide options go in `stories/<name>/style.json`; per-moment options go on a beat in `beats.json`. All drawn in code, so nothing is copied from a reference.
+
+| Style | From | Switch on | Suits |
+|---|---|---|---|
+| **One-word captions:** one bold white word at a time (Poppins Black) | Video-868 | `"captions": "word"` in style.json, or on one beat | Fast, punchy, modern or explainer stories |
+| **Scribble captions:** words stack inside a hand-drawn loop, the key word bigger in the accent colour | Video-97320 | `"captions": "scribble"`; pick key words with `"keys": [...]` | Playful, money, tips and list stories |
+| **Stacked hook title:** lines shrinking down, accent dot, drops in with motion blur | Video-868 | `"stack": ["line", "line"]` on a beat (spoken words only) | Opening hooks |
+| **Doodle icons:** white and accent line icons that draw on (tin, rupee, calendar, bag, cracker, notebook, bulb, eye, heart, comment, clock, tv, gift, person) | Video-97320 | `"icon": "tin"` on a beat | Next to scribble captions, or alone on face shots |
+| **Torn paper reveal:** the screen rips open into the next shot | Video-97320 | `"tear": true` on a beat | Big turns in the story |
+| **Wavy music player:** an original player card that floats on a slow wave and swells on the beat | Discussed 2026-11-10 | `"player": {"from": s, "to": s, "title": "...", "artist": "Namma Kadhai", "beat": true, "y": 300}` in style.json | Openings or end cards; keep it clear of text cards |
+
+- Captions change everywhere at once when set in style.json; a beat can override with its own `"captions"`.
+- Accent colour: `"accent"` in style.json (default orange `#FF7A1A`); stacked title dot: `"dot"` (default yellow).
+- Word timing is shared by word length inside each subtitle line (about ±0.15 s). Check sync in every preview.
+- One-word and scribble captions replace the normal subtitle line; don't use them together with many headline cards on the same beat.
+- Not built yet: **big word behind you** (Video-97320). It needs a cut-out of you on every frame, which needs a free model (rembg) installed with your OK.
+
 ## Ideas not used yet
 Seen in the references. Use your own images and B-roll, and suggest these when a story suits them.
 
@@ -125,7 +143,6 @@ Seen in the references. Use your own images and B-roll, and suggest these when a
 - Phone-screen mockup for chats and messages (reel1)
 - Rounded video box with a label (reel2, reel4)
 - Self-drawing lines or charts (reel2, reel5)
-- Word-by-word captions (reel2; needs word-level timing)
 
 ## Style log
 Approved additions from each story.
@@ -135,3 +152,6 @@ Approved additions from each story.
 | Deepavali (`deepavali-v1`) | Became the standard: fireworks cold open, drawn gold sparks, collage recap, colour draining on the emotional turn, split screen with subtitles on the seam |
 | Ramayana (`ramayana-v2`) | Old-TV look for the past, fly-through from TV to theatre, one picture splitting into old and new, gold dust, soft original flute and tanpura music, a held pause before a key word, the end card's clean sign-off line |
 | Ramayana (`ramayana5-v1`) | Warm AI illustrations only, no film or TV footage, every shot full screen (no split screens), one warm amber tone with off-tone shots warmed to match, text cards of at most 3 words, a soft fading subtitle strip on face shots, an inserted pause shown as a held frame with a slow push, end card with only the sign-off line, cover with face and big text |
+| Diwali chittu (`chittu-v1`) | First Reel with the additional styles: one-word captions throughout, stacked hook title, scribble captions with doodle icons on the money lines (above the head on face shots), torn paper into the shopping section; text kept out of the measured face zone; click removal for mic crackle. The wavy player card was tried and left out as off-topic |
+| Andha Innoru Glass Juice (`juice-v1`) | First Sila Nerangalil Sila Manidhargal episode: English on-screen subtitles timed to the Tamil audio (`"translation"` in style.json), soft italic cards in English, episode card after the hook, quiet moment on the face, cropping in on a clip to keep a lookalike face out (`"zoom"` + `"origin"` on a beat) |
+| Vaazhkai Ennum Kannaadi Jaadi (`jar-v1`) | Jar of Life blueprint: hook push-in (100→114%) with a sub-bass hit and a 0.5 s music cut; B-roll started on the spoken word (`"at"` on a beat, from Whisper word times) at the clip's action point; English pieces pinned to their Tamil words (`anchors.json`); two-tier Montserrat captions with amber key words (`"captions": "keyword"`); new sounds thud, pour, tick, brake, riser, subdrop; music cuts (`music_cuts`); tension mood with tremor; split face/B-roll grade; clip speed (`"speed"`) |

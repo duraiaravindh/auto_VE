@@ -34,3 +34,8 @@ __pycache__/
 skills-lock.json
 .env
 .env.*
+
+# Large model weights, generated Remotion bundles, transcripts
+checkpoints/
+remotion/build*/
+farewell.txt
