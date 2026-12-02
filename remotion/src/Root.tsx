@@ -6,6 +6,13 @@ import {Story} from './Story';
 import {MensSample, MENS_FRAMES} from './MensSample';
 import {MensDay} from './MensDay';
 import {SalaryReel} from './SalaryReel';
+import {MathClass} from './MathClass';
+import {CuteClass} from './CuteClass';
+import {DiaryClass} from './DiaryClass';
+import sameface from './sameface.json';
+import aiclass from './aiclass.json';
+import mathsSub from './maths_sub.json';
+import mathsAdd from './maths_add.json';
 import salary from './salary.json';
 import {PodStory} from './PodStory';
 import appa from './appa.json';
@@ -68,6 +75,10 @@ export const Root: React.FC = () => (
 	<Composition id="Ramayana" component={Story} defaultProps={{data: ramayana}} fps={30} width={1080} height={1920} durationInFrames={Math.round(ramayana.total * 30)} />
 	<Composition id="Deepavali" component={Story} defaultProps={{data: deepavali}} fps={30} width={1080} height={1920} durationInFrames={Math.round(deepavali.total * 30)} />
 	<Composition id="Reel5" component={Reel5} fps={30} width={1080} height={1920} durationInFrames={Math.round(data.total * 30)} />
+	<Composition id="SameFace" component={DiaryClass} defaultProps={{data: sameface as any}} fps={30} width={1080} height={1920} durationInFrames={sameface.frames} />
+	<Composition id="AiClass" component={CuteClass} defaultProps={{data: aiclass as any}} fps={30} width={1080} height={1920} durationInFrames={aiclass.frames} />
+	<Composition id="MathsSub" component={MathClass} defaultProps={{data: mathsSub as any}} fps={30} width={1080} height={1920} durationInFrames={mathsSub.frames} />
+	<Composition id="MathsAdd" component={MathClass} defaultProps={{data: mathsAdd as any}} fps={30} width={1080} height={1920} durationInFrames={mathsAdd.frames} />
 	<Composition id="Salary" component={SalaryReel} defaultProps={{data: salary as any}} fps={30} width={1080} height={1920} durationInFrames={salary.frames} />
 	<Composition
 		id="Reel"
