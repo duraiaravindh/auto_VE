@@ -13,7 +13,8 @@ plan.json
   "scenes"    full-screen layouts that replace the face: phone, wide, bill, frame, choice
   "overlays"  headlines, stacks, the draining bar, the orbiting symbols
   "subs"      [[start, end, text], ...] the on-screen subtitles (the user's own English)
-  "broll"     [{"name", "file", "from", "seconds"}] clips turned into 16:9 frames for the scenes
+  "broll"     [{"name", "file", "from", "seconds", "size"?, "vf"?}] clips turned into frames for the scenes (16:9 unless "size"
+              says otherwise; "vf" runs first, e.g. a slow-down); name them <story>_<clip>, the seq folder is shared
   "music"     {"file", "from", "start", "rel", "duck"}   "start" is a raw time; "rel" is dB against the voice
   "quiet"     [[a, b], ...] the bed steps back 9 dB
   "sfx"       [{"at", "file", "db", "lead"?, "dur"?}]   "at": "end" means the start of the end card
@@ -74,7 +75,7 @@ def convert(x, what="item"):
     if not isinstance(x, dict):
         return x
     what = x.get("type", what)
-    return {k: (out_at(v, f"{what} {k}") if k in TIME_KEYS and isinstance(v, (int, float, str)) and k != "type" else convert(v, what))
+    return {k: (out_at(v, f"{what} {k}") if (k in TIME_KEYS or k.endswith("At")) and isinstance(v, (int, float, str)) and k != "type" else convert(v, what))
             for k, v in x.items()}
 
 
@@ -111,14 +112,23 @@ def frames():
     grade = PLAN.get("grade")
     for (a, b), o in zip(PARTS, STARTS):
         pre = max(a - 60, 0)  # seek to 2 s before, then trim exactly by frame number
-        subprocess.run([FF, "-v", "error", "-y", "-ss", f"{pre / FPS:.3f}", "-i", RAW, "-vf",
-                        f"select='between(n,{a - pre},{b - pre - 1})',setpts=N/{FPS}/TB,{'hflip,' if PLAN.get('hflip') else ''}"
-                        f"scale=1440:2560:flags=lanczos{',' + grade if grade else ''}",
-                        "-fps_mode", "passthrough", "-frames:v", str(b - a), "-q:v", "1", "-start_number", str(int(o)), f"{SEQ}/%05d.jpg"], check=True)
+        # "src_filter": colour conversion applied first (HLG phone footage -> BT.709); "frame_size": [w, h] for a landscape take
+        # that the composition crops itself (default 1440x2560 for a vertical face take); "fix_ts": OnePlus bunched DTS
+        w, h = PLAN.get("frame_size", [1440, 2560])
+        src = PLAN.get("src_filter")
+        subprocess.run([FF, "-v", "error", "-y", *(["-fflags", "+igndts"] if PLAN.get("fix_ts") else []), "-ss", f"{pre / FPS:.3f}", "-i", RAW, "-vf",
+                        f"select='between(n,{a - pre},{b - pre - 1})',setpts=N/{FPS}/TB,{src + ',' if src else ''}{'hflip,' if PLAN.get('hflip') else ''}"
+                        f"scale={w}:{h}:flags=lanczos{',' + grade if grade else ''}",
+                        "-fps_mode", "passthrough", "-frames:v", str(b - a), "-q:v", str(PLAN.get("jpeg_q", 1)), "-start_number", str(int(o)), f"{SEQ}/%05d.jpg"], check=True)
     n = len(glob.glob(f"{SEQ}/*.jpg"))
     if n != FACE:
         raise SystemExit(f"expected {FACE} face frames, got {n}")
     print("face frames", n)
+    # "pygrade": {"lut", "face": [cx, cy], "script"?}: a Python grade run over the frames in place (e.g. engine/face_light.py, the soft warm face light)
+    pg = PLAN.get("pygrade")
+    if pg:
+        script = pg.get("script", "engine/face_light.py")
+        subprocess.run([sys.executable, script, SEQ, pg["lut"], str(pg["face"][0]), str(pg["face"][1]), str(pg.get("workers", 6))], check=True)
 
 
 def broll():
@@ -129,7 +139,7 @@ def broll():
             os.remove(f)
         n = round(c["seconds"] * FPS)
         subprocess.run([FF, "-v", "error", "-y", "-ss", str(c.get("from", 0)), "-i", c["file"], "-frames:v", str(n), "-an",
-                        "-vf", f"fps={FPS},scale=1280:720:flags=lanczos,format=yuvj420p", "-q:v", "2", "-start_number", "0",
+                        "-vf", f"{c['vf'] + ',' if c.get('vf') else ''}fps={FPS},scale={c.get('size', '1280:720')}:flags=lanczos,format=yuvj420p", "-q:v", "2", "-start_number", "0",
                         f"{out}/%05d.jpg"], check=True)
         got = len(glob.glob(f"{out}/*.jpg"))
         if got != n:
@@ -149,11 +159,13 @@ def audio():
     os.makedirs(WORK, exist_ok=True)
     voice = f"{WORK}/{NAME}_voice.wav"
     fmt = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    # "declick": true removes mic-handling crackle (a hand on the clip mic) without touching the speech
+    DECLICK = "adeclick=w=55:o=75:t=2:b=2,adeclick=w=20:o=50:t=1.5:b=2," if PLAN.get("declick") else ""
     pieces = "".join(f"[0:a]atrim=start={a / FPS}:end={b / FPS},asetpts=PTS-STARTPTS,{fmt},highpass=f=70,"
                      f"afade=t=in:d=0.008,afade=t=out:st={(b - a) / FPS - 0.012}:d=0.012[a{i}];" for i, (a, b) in enumerate(PARTS))
     joined = "".join(f"[a{i}]" for i in range(len(PARTS)))
     subprocess.run([FF, "-v", "error", "-y", "-i", RAW, "-filter_complex",
-                    f"{pieces}{joined}concat=n={len(PARTS)}:v=0:a=1,apad=pad_dur={TAIL / FPS}[a]", "-map", "[a]", "-ac", "2", voice], check=True)
+                    f"{pieces}{joined}concat=n={len(PARTS)}:v=0:a=1,{DECLICK}apad=pad_dur={TAIL / FPS}[a]", "-map", "[a]", "-ac", "2", voice], check=True)
     with wave.open(voice) as w:
         v = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, 2) / 32768.0
     n = round(FRAMES / FPS * SR)

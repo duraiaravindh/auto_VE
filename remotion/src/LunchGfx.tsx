@@ -337,7 +337,158 @@ const Float: React.FC<{p: any; dur: number}> = ({p, dur}) => {
 	);
 };
 
-const KINDS: Record<string, React.FC<{p: any; dur: number}>> = {stamp: Stamp, float: Float, note: Note, bars: Bars, badge: Badge, labels: Labels,punch: Punch, emoji: Emoji, char: Char, sting: Sting, chapter: Chapter, counter: Counter, menu: Menu, fact: Fact, tag: Tag, later: Later, replay: Replay, end: End};
+// --- meme graphics, all drawn in code (no meme-template photos: those are film/TV stills or real people) ---
+
+// "Deal with it": pixel sunglasses drop from the top onto her eyes, then the caption slams in.
+// p.keys: [[t seconds, eyeX, eyeY, width]] in frame pixels, following her face.
+const Shades: React.FC<{p: any; dur: number}> = ({p, dur}) => {
+	const f = useCurrentFrame();
+	const {fps} = useVideoConfig();
+	const t = f / fps;
+	const k: number[][] = p.keys;
+	const next = k.findIndex((r) => r[0] > t);
+	const i = next < 0 ? k.length - 2 : Math.max(0, Math.min(k.length - 2, next - 1)); // past the last key: hold it
+	const u = Math.max(0, Math.min(1, (t - k[i][0]) / Math.max(0.01, k[i + 1][0] - k[i][0])));
+	const [x, y, w] = [1, 2, 3].map((j) => k[i][j] + (k[i + 1][j] - k[i][j]) * u);
+	const drop = interpolate(f, [0, 16], [-700, 0], {...clamp, easing: (z) => z * z});
+	const out = interpolate(f, [dur - 6, dur], [1, 0], clamp);
+	const px = w / 12;
+	// 12 x 3 pixel glasses: two lenses joined by a bridge, a white glint in each lens
+	const rows = ['111111111111', '011110011110', '001100001100'];
+	return (
+		<AbsoluteFill style={{opacity: out}}>
+			<div style={{position: 'absolute', left: x - w / 2, top: y - px * 1.5 + drop, width: w, height: px * 3}}>
+				{rows.map((r, ri) => r.split('').map((c, ci) => (c === '1' ? (
+					<div key={`${ri}-${ci}`} style={{position: 'absolute', left: ci * px, top: ri * px, width: px + 0.5, height: px + 0.5,
+						background: (ri === 1 && (ci === 2 || ci === 8)) ? 'white' : '#000'}} />
+				) : null)))}
+			</div>
+			{f >= 18 ? (
+				<div style={{position: 'absolute', left: 0, right: 0, top: p.textY ?? 860, textAlign: 'center', fontFamily: 'Anton', fontSize: 110, color: 'white',
+					WebkitTextStroke: '7px #000', paintOrder: 'stroke fill', letterSpacing: '0.02em',
+					transform: `scale(${interpolate(f, [18, 24], [1.8, 1], clamp)})`}}>DEAL WITH IT</div>
+			) : null}
+		</AbsoluteFill>
+	);
+};
+
+// Game-style achievement toast sliding in from the right.
+const Achieve: React.FC<{p: any; dur: number}> = ({p, dur}) => {
+	const f = useCurrentFrame();
+	const {fps} = useVideoConfig();
+	const k = spring({frame: f, fps, config: {damping: 14, stiffness: 160}});
+	const out = interpolate(f, [dur - 8, dur], [0, 1], clamp);
+	return (
+		<div style={{position: 'absolute', right: 50, top: p.y ?? 60, transform: `translateX(${(1 - k) * 700 + out * 700}px)`, display: 'flex', alignItems: 'center', gap: 22,
+			background: 'linear-gradient(180deg, #2b2b2b, #111)', border: '3px solid #F6C915', borderRadius: 60, padding: '16px 40px 16px 18px', boxShadow: '0 10px 30px rgba(0,0,0,.5)'}}>
+			<div style={{width: 84, height: 84, borderRadius: '50%', background: '#F6C915', display: 'flex', alignItems: 'center', justifyContent: 'center',
+				fontFamily: 'Anton', fontSize: 52, color: '#111'}}>{p.badge ?? 'A'}</div>
+			<div>
+				<div style={{fontFamily: 'PoppinsB', fontWeight: 700, fontSize: 28, color: '#F6C915', letterSpacing: '0.08em'}}>ACHIEVEMENT UNLOCKED</div>
+				<div style={{fontFamily: 'PoppinsB', fontWeight: 700, fontSize: 40, color: 'white', whiteSpace: 'nowrap'}}>{p.text}</div>
+			</div>
+		</div>
+	);
+};
+
+// A loading bar: fills from p.from to p.to percent (p.stuck holds it there, blinking).
+const Loading: React.FC<{p: any; dur: number}> = ({p, dur}) => {
+	const f = useCurrentFrame();
+	const inn = interpolate(f, [0, 6], [0, 1], clamp);
+	const out = interpolate(f, [dur - 6, dur], [1, 0], clamp);
+	const ease = (z: number) => 1 - Math.pow(1 - z, 2);
+	const v = p.stuck ? p.to : p.from + (p.to - p.from) * ease(interpolate(f, [4, dur - 14], [0, 1], clamp));
+	const blink = p.stuck && Math.floor(f / 10) % 2 === 0;
+	return (
+		<div style={{position: 'absolute', left: 560, width: 800, top: p.y ?? 820, opacity: inn * out, background: 'rgba(245,245,245,.96)', borderRadius: 14,
+			border: '3px solid #222', padding: '18px 26px 22px', boxShadow: '0 12px 30px rgba(0,0,0,.45)'}}>
+			<div style={{display: 'flex', justifyContent: 'space-between', fontFamily: 'PoppinsB', fontWeight: 700, fontSize: 36, color: '#222'}}>
+				<span>{p.text}</span><span style={{opacity: blink ? 0.25 : 1}}>{Math.floor(v)}%</span>
+			</div>
+			<div style={{marginTop: 12, height: 34, borderRadius: 8, background: '#ddd', border: '2px solid #222', overflow: 'hidden'}}>
+				<div style={{width: `${v}%`, height: '100%', background: 'repeating-linear-gradient(45deg, #2F8F3A 0 18px, #3fae4c 18px 36px)'}} />
+			</div>
+		</div>
+	);
+};
+
+// The YouTube-commentary red circle with an arrow pointing at it.
+const Circle: React.FC<{p: any; dur: number}> = ({p, dur}) => {
+	const f = useCurrentFrame();
+	const draw = interpolate(f, [0, 8], [0, 1], clamp);
+	const arrow = interpolate(f, [6, 12], [0, 1], clamp);
+	const out = interpolate(f, [dur - 5, dur], [1, 0], clamp);
+	const L = 2 * Math.PI * p.r;
+	const [ax, ay] = p.from;
+	const ang = Math.atan2(p.y - ay, p.x - ax);
+	const tx = p.x - Math.cos(ang) * (p.r + 18);
+	const ty = p.y - Math.sin(ang) * (p.r + 18);
+	const hx = ax + (tx - ax) * arrow;
+	const hy = ay + (ty - ay) * arrow;
+	const head = (a: number) => `${hx + Math.cos(ang + Math.PI + a) * 60},${hy + Math.sin(ang + Math.PI + a) * 60}`;
+	return (
+		<AbsoluteFill style={{opacity: out}}>
+			<svg width={1920} height={1080}>
+				<circle cx={p.x} cy={p.y} r={p.r} fill="none" stroke="#E5232B" strokeWidth={14} strokeDasharray={L} strokeDashoffset={L * (1 - draw)}
+					transform={`rotate(-90 ${p.x} ${p.y})`} style={{filter: 'drop-shadow(0 0 4px rgba(0,0,0,.6))'}} />
+				{arrow > 0 ? (
+					<g style={{filter: 'drop-shadow(0 0 4px rgba(0,0,0,.6))'}}>
+						<line x1={ax} y1={ay} x2={hx} y2={hy} stroke="#E5232B" strokeWidth={16} strokeLinecap="round" />
+						<polygon points={`${hx},${hy} ${head(0.45)} ${head(-0.45)}`} fill="#E5232B" />
+					</g>
+				) : null}
+			</svg>
+		</AbsoluteFill>
+	);
+};
+
+// A desktop error box (generic, no logos): "rules.exe has stopped working".
+const ErrorBox: React.FC<{p: any; dur: number}> = ({p, dur}) => {
+	const f = useCurrentFrame();
+	const {fps} = useVideoConfig();
+	const k = spring({frame: f, fps, config: {damping: 12, stiffness: 300}});
+	const out = interpolate(f, [dur - 4, dur], [1, 0], clamp);
+	return (
+		<div style={{position: 'absolute', left: p.x ?? 960, top: p.y ?? 420, transform: `translate(-50%, -50%) scale(${interpolate(k, [0, 1], [0.6, 1])})`, opacity: out,
+			width: 760, background: '#f0f0f0', border: '2px solid #6b6b6b', boxShadow: '0 18px 40px rgba(0,0,0,.55)', fontFamily: '"Segoe UI", sans-serif'}}>
+			<div style={{background: 'linear-gradient(90deg, #1f4e9c, #3d7bd9)', color: 'white', fontSize: 30, fontWeight: 700, padding: '8px 16px', display: 'flex', justifyContent: 'space-between'}}>
+				<span>{p.title ?? 'rules.exe'}</span>
+				<span style={{background: '#c94040', padding: '0 14px', borderRadius: 4}}>X</span>
+			</div>
+			<div style={{display: 'flex', gap: 26, alignItems: 'center', padding: '28px 30px 18px'}}>
+				<div style={{width: 76, height: 76, borderRadius: '50%', background: '#d93636', color: 'white', fontSize: 56, fontWeight: 900, display: 'flex',
+					alignItems: 'center', justifyContent: 'center', flex: 'none'}}>X</div>
+				<div style={{fontSize: 36, color: '#111', lineHeight: 1.25}}>{p.text}</div>
+			</div>
+			<div style={{display: 'flex', justifyContent: 'flex-end', gap: 16, padding: '6px 26px 22px'}}>
+				{(p.buttons ?? ['OK']).map((b: string) => (
+					<div key={b} style={{fontSize: 28, padding: '6px 34px', border: '2px solid #555', background: '#e3e3e3', color: '#111'}}>{b}</div>
+				))}
+			</div>
+		</div>
+	);
+};
+
+// Labels for a side-by-side "what she said / what she did" split.
+const Versus: React.FC<{p: any; dur: number}> = ({p, dur}) => {
+	const {pop, out} = useLife(dur);
+	const lab = (text: string, sub: string, x: number, color: string) => (
+		<div style={{position: 'absolute', left: x, width: 940, top: 150, textAlign: 'center', transform: `scale(${interpolate(pop, [0, 1], [0.7, 1])})`}}>
+			<div style={{display: 'inline-block', fontFamily: 'Anton', fontSize: 84, color, WebkitTextStroke: '5px #000', paintOrder: 'stroke fill', textShadow: '6px 6px 0 #000'}}>{text}</div>
+			{sub ? <div style={{fontFamily: 'PoppinsB', fontWeight: 700, fontSize: 34, color: 'white', background: INK, padding: '2px 16px 5px', borderRadius: 8, width: 'fit-content', margin: '4px auto 0'}}>{sub}</div> : null}
+		</div>
+	);
+	return (
+		<AbsoluteFill style={{opacity: out}}>
+			{lab(p.left, p.leftSub, 10, GOLD)}
+			{lab(p.right, p.rightSub, 970, '#FF5A4E')}
+			<div style={{position: 'absolute', left: 955, top: 0, width: 10, height: 1080, background: '#111'}} />
+		</AbsoluteFill>
+	);
+};
+
+const KINDS: Record<string, React.FC<{p: any; dur: number}>> = {stamp: Stamp, float: Float, note: Note, bars: Bars, badge: Badge, labels: Labels,punch: Punch, emoji: Emoji, char: Char, sting: Sting, chapter: Chapter, counter: Counter, menu: Menu, fact: Fact, tag: Tag, later: Later, replay: Replay, end: End,
+	shades: Shades, achieve: Achieve, loading: Loading, circle: Circle, error: ErrorBox, versus: Versus};
 
 export type GfxItem = {id: string; kind: string; frames: number; p: any};
 export type GfxReel = {items: GfxItem[]; frames: number};

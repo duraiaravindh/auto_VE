@@ -7,7 +7,10 @@ Steps (default all): video audio gfx final. --draft renders only the first SECON
 edit.json
   name, work, out, fps (30)
   sources: {key: file}
-  angles:  {key: {cam: [x, y, w]}}  16:9 crops of the 1920x1080 source (h = w * 9/16); "wide" = [0, 0, 1920]
+  size:    output [w, h] (default 1920x1080; 1080x1920 for vertical Reels)
+  angles:  {key: {cam: [x, y, w]}}  crops in source pixels with the output's shape (h = w * H/W); "wide" = [0, 0, 1920].
+           [x, y, w, h] gives the height explicitly. A cam named "a+b" stacks angle a over angle b (each fills half
+           the output height; give both with an explicit h of w * H/2/W), e.g. two people in a vertical Reel.
   grade:   ffmpeg filter string applied to every shot (light, never darkening)
   clips:   play order. Each is one of
            {"id", "src", "in", "out", "cams": [[src_time, cam] or [src_time, cam, "push", to_cam]...]}   a normal stretch
@@ -19,9 +22,12 @@ edit.json
            shot) or "mute": true (picture only, e.g. a montage under music)
   gfx:     [{"kind", "at": anchor, "dur", "p": {...}}]          rendered by remotion/src/LunchGfx.tsx
   sfx:     [{"file", "at": anchor, "db"}]
+  sub_style: optional full ASS "Style: Sub,..." line (e.g. bigger text on black plates for Instagram)
   music:   [{"file", "from", "start": anchor, "end": anchor, "rel"}]   rel = dB against the speech level
   duck:    how far music dips under speech (0..1); a music cue may set its own "duck"
   boost:   [{"start": anchor, "dur" or "end", "db"}] stretches of the room sound lifted a few dB (big laughs)
+  bleep:   [{"start": anchor, "end": anchor, "hz", "db"}] private words: the voice is muted there and a tone plays
+           instead (default 1000 Hz, set against the speech level)
   anchor:  ["src", source_seconds] (first normal clip holding that moment) or {"clip": id, "t": seconds into it}
   subs:    [{"src", "s", "e", "who", "text"}] subtitle lines in source time; each shows wherever its stretch is kept
            (step "subs" writes <out>.srt for YouTube and an .ass that "final" burns in at the bottom)
@@ -54,7 +60,9 @@ TAG = "_draft" if DRAFT else "_sample" if SAMPLE else ""
 E = json.load(open(args[0], encoding="utf-8"))
 STEPS = args[1:] or ["video", "audio", "gfx", "subs", "final"]
 FPS = E.get("fps", 30)
-W, H = (960, 540) if DRAFT else tuple(E.get("size", (1920, 1080)))  # output size (e.g. 2560x1440 for YouTube)
+W, H = tuple(E.get("size", (1920, 1080)))  # output size (e.g. 2560x1440 for YouTube, 1080x1920 for a Reel)
+if DRAFT:
+    W, H = W // 2 // 2 * 2, H // 2 // 2 * 2
 WORK = E["work"]
 TMP = f"{WORK}/{E['name']}{TAG}"
 os.makedirs(TMP, exist_ok=True)
@@ -82,6 +90,9 @@ TOTAL = STARTS[-1]
 if LIMIT:
     TOTAL = min(TOTAL, fr(LIMIT))
 BY_ID = {c["id"]: i for i, c in enumerate(CLIPS)}
+if len(BY_ID) != len(CLIPS):  # an anchor on a repeated id lands on the last clip with it (graphics/sounds in the wrong chapter)
+    _seen = [c["id"] for c in CLIPS]
+    raise SystemExit(f"repeated clip ids: {sorted({x for x in _seen if _seen.count(x) > 1})}")
 
 
 def at(anchor):
@@ -101,8 +112,9 @@ def at(anchor):
 
 
 def crop_for(src, cam):
-    x, y, w = E["angles"][src][cam] if cam in E["angles"][src] else E["angles"]["*"][cam]
-    h = round(w * 9 / 16 / 2) * 2
+    box = E["angles"][src][cam] if cam in E["angles"][src] else E["angles"]["*"][cam]
+    x, y, w = box[:3]
+    h = round((box[3] if len(box) > 3 else w * H / W) / 2) * 2
     w = round(w / 2) * 2
     return int(x), int(y), int(w), int(h)
 
@@ -114,12 +126,18 @@ def src_width(src):
     """Pixel width of a source (angles are given in that source's own pixels)."""
     if src not in _SW:
         r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width", "-of", "csv=p=0", E["sources"][src]],
-                           capture_output=True, text=True).stdout.strip()
-        _SW[src] = int(r or 1920)
+                           capture_output=True, text=True).stdout.strip().split(",")[0]
+        _SW[src] = int(r.split(",")[0] or 1920)  # a .mov with side data prints "1920,"
     return _SW[src]
 
 
 def vf_crop(src, cam):
+    if "+" in cam:  # stacked: top angle over bottom angle, each W x H/2
+        top, bot = cam.split("+", 1)
+        h2 = H // 2
+        (x0, y0, w0, hh0), (x1, y1, w1, hh1) = crop_for(src, top), crop_for(src, bot)
+        return (f"split[sa][sb];[sa]crop={w0}:{hh0}:{x0}:{y0},scale={W}:{h2}:flags=lanczos[st];"
+                f"[sb]crop={w1}:{hh1}:{x1}:{y1},scale={W}:{H - h2}:flags=lanczos[sbt];[st][sbt]vstack")
     x, y, w, h = crop_for(src, cam)
     sharpen = ",unsharp=5:5:0.55:5:5:0" if w < W * 0.8 else ""  # only crops that get upscaled need a touch more detail
     return f"crop={w}:{h}:{x}:{y},scale={W}:{H}:flags=lanczos{sharpen}"
@@ -141,11 +159,12 @@ def vf_push(src, cam, cam2, n):
 
 GRADE = E.get("grade", "")
 REUSE = "--reuse" in sys.argv  # keep segments already rendered at the right length
+LEAN = bool(os.environ.get("LEAN"))  # low disk space: see video() and final()
 
 
 def _frames(path):
     r = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0",
-                        path], capture_output=True, text=True).stdout.strip()
+                        path], capture_output=True, text=True).stdout.strip().split(",")[0]
     return int(r) if r.isdigit() else -1
 
 
@@ -169,8 +188,10 @@ def enc(out, extra_in, vf, n, audio=False, grade=True, key=None):
         extra_in = ["-fflags", "+igndts"] + extra_in
         vf = f"setpts=N/{FPS}/TB,{vf}"
         rate = ["-fps_mode", "passthrough"]
+    if LEAN:  # little free memory: fewer decode/filter/encode threads and a short x264 lookahead
+        extra_in = ["-threads", "3", "-filter_threads", "2"] + extra_in
     cmd = [FF, "-v", "error", "-y"] + extra_in + ["-vf", f"{vf}{',' + GRADE if GRADE and grade else ''},tpad=stop_mode=clone:stop=6,format=yuv420p,setsar=1", "-frames:v", str(n)] + rate + [
-                                                   "-an", "-c:v", "libx264", "-crf", os.environ.get("CRF", "13") if not DRAFT else "23", "-preset", "medium" if not DRAFT else "ultrafast",
+                                                   "-an", "-c:v", "libx264"] + (["-threads", "4", "-x264-params", "rc-lookahead=12"] if LEAN else []) + ["-crf", os.environ.get("CRF", "13") if not DRAFT else "23", "-preset", "medium" if not DRAFT else "ultrafast",
                                                    "-g", str(FPS * 2), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", out]
     subprocess.run(cmd, check=True)
     with open(out + ".sig", "w") as f:
@@ -226,19 +247,28 @@ def video():
             out = f"{base}_{k:02d}.mp4"
             # "cam@t" is a cutaway: that framing from source second t, while the clip's own sound carries on
             name, _, alt = cam[1].partition("@")
-            name2 = cam[3].partition("@")[0] if len(cam) > 3 else None
-            vf = vf_push(c["src"], name, name2, b - a) if name2 and cam[2] == "push" else vf_crop(c["src"], name)
+            # "other:cam@t" is a cutaway to another source (e.g. B-roll of a poster wall) while this clip's sound
+            # carries on; a push may follow it to "other:cam2"
+            ksrc, kfile = c["src"], src
+            if ":" in name:
+                ksrc, name = name.split(":", 1)
+                kfile = E["sources"][ksrc]
+            name2 = cam[3].partition("@")[0].split(":")[-1] if len(cam) > 3 else None
+            vf = vf_push(ksrc, name, name2, b - a) if name2 and cam[2] == "push" else vf_crop(ksrc, name)
             if c.get("vf"):  # a per-clip filter, e.g. lifting a dark stretch: "eq=gamma=1.5"
                 vf += "," + c["vf"]
-            enc(out, ["-ss", f"{float(alt) if alt else (f0 + a) / FPS:.3f}", "-i", src], vf, b - a, key=c["src"])
+            enc(out, ["-ss", f"{float(alt) if alt else (f0 + a) / FPS:.3f}", "-i", kfile], vf, b - a, key=ksrc)
             segs.append(out)
         done += 1
     with open(f"{TMP}/list.txt", "w") as f:
         for s in segs:
             f.write(f"file '{os.path.basename(s)}'\n")
+    if LEAN:  # low disk: no joined copy; "final" reads the segments themselves and deletes each one once it is used
+        print("video", sum(_frames(s) for s in segs), "frames in", len(segs), "segments (want", TOTAL, ")")
+        return
     subprocess.run([FF, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", f"{TMP}/list.txt", "-c", "copy", f"{TMP}/video.mp4"], check=True)
     n = int(subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0",
-                            f"{TMP}/video.mp4"], capture_output=True, text=True).stdout.strip())
+                            f"{TMP}/video.mp4"], capture_output=True, text=True).stdout.strip().split(",")[0])
     print("video", n, "frames (want", TOTAL, ")")
 
 
@@ -263,7 +293,28 @@ def db(x):
     return 10 ** (x / 20)
 
 
+def bleeps(n, vrms):
+    """(o0, o1, gain curve, tone) for each "bleep": the voice gain over the word (0 with 8 ms ramps) and the tone."""
+    out = []
+    for b in E.get("bleep", []):
+        s0, s1 = at(b["start"]), at(b["end"])
+        o0, o1 = max(0, int(s0 * SR)), min(n, int(s1 * SR))
+        if o1 - o0 < int(0.05 * SR):
+            continue
+        L, r = o1 - o0, int(0.008 * SR)
+        g = np.zeros(L, np.float32)
+        g[:r], g[-r:] = np.linspace(1, 0, r), np.linspace(0, 1, r)
+        t = np.arange(L) / SR
+        tone = np.sin(2 * np.pi * b.get("hz", 1000) * t).astype(np.float32) * vrms * 1.41 * db(b.get("db", -3))
+        tone[:r] *= np.linspace(0, 1, r)
+        tone[-r:] *= np.linspace(1, 0, r)
+        out.append((o0, o1, g, tone))
+    return out
+
+
 def audio():
+    if LEAN:
+        return audio_lean()
     n = int(TOTAL / FPS * SR)
     voice = np.zeros((n, 2), np.float32)
     cache = {}
@@ -329,6 +380,9 @@ def audio():
         gcurve[-r:] = np.linspace(gcurve[-r - 1], 1, r)
         v[o0:o1] *= gcurve[:, None]
     bed = np.zeros((n, 2), np.float32)
+    for o0, o1, g, tone in bleeps(n, vrms):  # private words: voice out, tone in
+        v[o0:o1] *= g[:, None]
+        bed[o0:o1] += tone[:, None]
     for m in E.get("music", []):
         s0, s1 = at(m["start"]), at(m["end"])
         if s0 * FPS >= TOTAL:
@@ -381,6 +435,148 @@ def audio():
            f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}")
     subprocess.run([FF, "-v", "error", "-y", "-i", tmp, "-af", lin, "-ar", str(SR), "-c:a", "aac", "-b:a", "256k", f"{TMP}/audio.m4a"], check=True)
     print("audio", round(n / SR, 2), "s, speech level", round(20 * np.log10(vrms), 1), "dB")
+
+
+def _wav_mm(p):
+    """A 16-bit stereo WAV mapped from disk (no copy in memory): int16 array of shape (frames, 2)."""
+    with open(p, "rb") as f:
+        head = f.read(4096)
+    i = head.index(b"data") + 8
+    return np.memmap(p, np.int16, "r", offset=i, shape=((os.path.getsize(p) - i) // 4, 2))
+
+
+def _wav_write(p, blocks, nframes):
+    with wave.open(p, "wb") as w:
+        w.setnchannels(2), w.setsampwidth(2), w.setframerate(SR)
+        for b in blocks:
+            w.writeframes(b.tobytes())
+
+
+def audio_lean():
+    """The same mix as audio(), for long timelines on a machine short of memory: sources are read from disk maps,
+    the voice track is built in 16-bit, the music/sfx bed is the only full float buffer, and the mix is written in
+    one-minute blocks. Clips must not overlap (no J-cuts)."""
+    n = int(TOTAL / FPS * SR)
+    voice = np.zeros((n, 2), np.int16)
+    maps = {}
+    for c, s in zip(CLIPS, STARTS):
+        if s >= TOTAL or "card" in c or "freeze" in c or "insert" in c or c.get("speed", 1) != 1 or c.get("mute"):
+            continue
+        if c["src"] not in maps:
+            src_wav_path = f"{WORK}/audio_{c['src']}.wav"
+            if not os.path.exists(src_wav_path):
+                subprocess.run([FF, "-v", "error", "-y", "-i", E["sources"][c["src"]], "-vn", "-ac", "2", "-ar", str(SR), src_wav_path], check=True)
+            maps[c["src"]] = _wav_mm(src_wav_path)
+        a = maps[c["src"]]
+        o = int(s / FPS * SR)
+        seg = a[int(fr(c["in"]) / FPS * SR):int(fr(c["out"]) / FPS * SR)].astype(np.float32)
+        L = min(len(seg), n - o, int(clip_frames(c) / FPS * SR))
+        seg = seg[:L]
+        f = min(int(c.get("afade_in", 0.012) * SR), L // 2)
+        seg[:f] *= np.linspace(0, 1, f)[:, None]
+        g = min(int(c.get("afade_out", 0.012) * SR), L // 2)
+        seg[L - g:] *= np.linspace(1, 0, g)[:, None]
+        voice[o:o + L] = np.clip(seg, -32768, 32767).astype(np.int16)
+    del maps
+    raw = f"{TMP}/voice_raw.wav"
+    _wav_write(raw, [voice], n)
+    del voice
+    lev = f"{TMP}/voice.wav"
+    subprocess.run([FF, "-v", "error", "-y", "-i", raw, "-af", E.get("voice_fx", "highpass=f=70,speechnorm=e=2:c=2:r=0.00003:l=1,"
+                    "acompressor=threshold=-18dB:ratio=2:attack=15:release=250:makeup=1,alimiter=limit=0.94:attack=2:release=50"),
+                    "-ar", str(SR), "-c:a", "pcm_s16le", lev], check=True)
+    os.remove(raw)
+    v = _wav_mm(lev)
+    nv = min(n, len(v))
+    # speech level and a 1 kHz loudness envelope, from a decimated copy
+    dec = np.abs(v[:nv:48, 0].astype(np.float32)) / 32768
+    loud = dec[dec > 0.02]
+    vrms = float(np.sqrt(np.mean(loud ** 2))) if len(loud) else 0.1
+    cs = np.concatenate([[0], np.cumsum(dec)])
+    k = 100  # 0.1 s window at 1 kHz
+    env = (cs[np.minimum(np.arange(len(dec)) + k // 2, len(dec))] - cs[np.maximum(np.arange(len(dec)) - k // 2, 0)]) / k
+
+    def under(o, L):  # 1 while someone talks, 0 in the gaps, at full sample rate for [o, o+L)
+        idx = np.minimum((np.arange(o, o + L) // 48), len(env) - 1)
+        return np.clip(env[idx] / (vrms * 0.6), 0, 1).astype(np.float32)
+
+    gain = np.ones(n, np.float32)
+    for b in E.get("boost", []):
+        s0 = at(b["start"])
+        s1 = at(b["end"]) if "end" in b else s0 + b["dur"]
+        o0, o1 = int(s0 * SR), min(n, int(s1 * SR))
+        if o1 <= o0:
+            continue
+        gc = np.full(o1 - o0, db(b.get("db", 3)), np.float32)
+        r = min(int(0.3 * SR), (o1 - o0) // 2)
+        gc[:r] = np.linspace(1, gc[r], r)
+        gc[-r:] = np.linspace(gc[-r - 1], 1, r)
+        gain[o0:o1] = gc
+    bed = np.zeros((n, 2), np.float32)
+    for o0, o1, g, tone in bleeps(n, vrms):  # private words: voice out, tone in
+        gain[o0:o1] *= g
+        bed[o0:o1] += tone[:, None]
+    for m in E.get("music", []):
+        s0, s1 = at(m["start"]), at(m["end"])
+        if s0 * FPS >= TOTAL:
+            continue
+        s1 = min(s1, TOTAL / FPS)
+        trk = load(m["file"], m.get("from", 0), s1 - s0 + 0.1)
+        L = min(len(trk), int((s1 - s0) * SR), n - int(s0 * SR))
+        trk = trk[:L].copy()
+        r = np.sqrt(np.mean(trk ** 2)) + 1e-9
+        trk *= vrms / r * db(m.get("rel", -16))
+        fi, fo = min(int(m.get("fade_in", 0.8) * SR), L // 2), min(int(m.get("fade_out", 1.2) * SR), L // 2)
+        trk[:fi] *= np.linspace(0, 1, fi)[:, None]
+        trk[L - fo:] *= np.linspace(1, 0, fo)[:, None]
+        o = int(s0 * SR)
+        trk *= (1 - m.get("duck", E.get("duck", 0.55)) * under(o, L))[:, None]
+        bed[o:o + L] += trk
+        del trk
+    for c, s0 in zip(CLIPS, STARTS):
+        if "insert" in c and s0 < TOTAL:
+            snd = load(c["insert"], 0, c["dur"])
+            r = np.sqrt(np.mean(snd ** 2)) + 1e-9
+            snd = snd * (vrms / r * db(c.get("rel", -3)))
+            o = int(s0 / FPS * SR)
+            L = min(len(snd), n - o, int(c["dur"] * SR))
+            f = min(int(0.02 * SR), L // 2)
+            snd = snd[:L].copy()
+            snd[L - f:] *= np.linspace(1, 0, f)[:, None]
+            bed[o:o + L] += snd
+    for x in E.get("sfx", []):
+        t = at(x["at"])
+        if t * FPS >= TOTAL:
+            continue
+        snd = load(x["file"], x.get("from", 0), x.get("dur"))
+        pk = np.abs(snd).max() + 1e-9
+        snd = snd / pk * db(x.get("db", -18))
+        o = int(t * SR)
+        L = min(len(snd), n - o)
+        bed[o:o + L] += snd[:L]
+    tmp = f"{TMP}/mix.wav"
+    step = SR * 60
+
+    def blocks():
+        for o in range(0, n, step):
+            e = min(n, o + step)
+            vb = np.zeros((e - o, 2), np.float32)
+            ve = min(e, nv)
+            if ve > o:
+                vb[:ve - o] = v[o:ve].astype(np.float32) / 32768
+            vb *= gain[o:e, None]
+            yield (np.clip(vb + bed[o:e], -1, 1) * 32767).astype(np.int16)
+    _wav_write(tmp, blocks(), n)
+    del bed, v
+    os.remove(lev)
+    probe = subprocess.run([FF, "-hide_banner", "-i", tmp, "-af", "loudnorm=I=-14:TP=-1.5:LRA=20:print_format=json", "-f", "null", "-"],
+                           capture_output=True, text=True).stderr
+    m = json.loads(probe[probe.rindex("{"):probe.rindex("}") + 1])
+    lin = (f"loudnorm=I=-14:TP=-1.5:LRA=20:linear=true:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+           f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}")
+    subprocess.run([FF, "-v", "error", "-y", "-i", tmp, "-af", lin, "-ar", str(SR), "-c:a", "aac", "-b:a", "256k", f"{TMP}/audio.m4a"], check=True)
+    os.remove(tmp)
+    print("audio", round(n / SR, 2), "s, speech level", round(20 * np.log10(vrms), 1), "dB (lean)")
 
 
 # ---------- graphics ----------
@@ -469,18 +665,57 @@ def subs():
             who = f"{x['who']}: " if x["who"] and E.get("sub_names", True) else ""
             f.write(f"{i}{NL}{_ts(x['a'], ',')} --> {_ts(x['b'], ',')}{NL}{who}{x['text']}{NL}{NL}")
     gold = "&H0015C9F6&"  # #F6C915 as ASS BGR
-    head = NL.join(["[Script Info]", "ScriptType: v4.00+", "PlayResX: 1920", "PlayResY: 1080", "WrapStyle: 0", "", "[V4+ Styles]",
+    rx, ry = E.get("sub_res", (1920, 1080))
+    head = NL.join(["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {rx}", f"PlayResY: {ry}", "WrapStyle: 0", "", "[V4+ Styles]",
                     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
                     "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-                    "Style: Sub,Poppins,50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,1,0,0,0,100,100,0,0,1,3.2,1.5,2,240,240,46,1", "",
+                    E.get("sub_style") or "Style: Sub,Poppins,50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,1,0,0,0,100,100,0,0,1,3.2,1.5,2,240,240,46,1", "",
                     "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", ""])
     with open(f"{TMP}/subs.ass", "w", encoding="utf-8") as f:
         f.write(head)
         for x in lines:
             who = "{\\c" + gold + "}" + x["who"] + ":{\\c&H00FFFFFF&} " if x["who"] and E.get("sub_names", True) else ""
             text = x["text"].replace(NL, "\\N")  # ASS line break for two-line subtitles
-            f.write(f"Dialogue: 0,{_ts(x['a'], '.')},{_ts(x['b'], '.')},Sub,,0,0,0,,{who}{text}{NL}")
+            # stacked shots (cam "a+b") carry their caption on the seam: a line that crosses a cut between a
+            # full-frame shot and a stacked one moves with the cut, so it never sits over the lower face
+            for a, b, stacked in _layout_runs(x["a"], x["b"]):
+                tag = E["sub_stack_tag"] if stacked else ""
+                f.write(f"Dialogue: 0,{_ts(a, '.')},{_ts(b, '.')},Sub,,0,0,0,,{tag}{who}{text}{NL}")
     print("subs", len(lines), "lines ->", f"{base}.srt")
+
+
+def cam_out(t):
+    """Name of the camera on screen at output second t."""
+    f = fr(t)
+    for c, s0 in zip(CLIPS, STARTS):
+        if s0 <= f < s0 + clip_frames(c) and "in" in c and c.get("speed", 1) == 1:
+            ts = c["in"] + (f - s0) / FPS
+            cams = c.get("cams") or [[c["in"], c.get("cam", "wide")]]
+            cur = [k for k in cams if k[0] <= ts + 1e-6][-1:] or cams[:1]
+            return cur[0][1]
+    return ""
+
+
+def _layout_runs(a, b):
+    """[(a, b, stacked)] pieces of [a, b] by whether a stacked shot is on screen (one piece without sub_stack_tag)."""
+    if not E.get("sub_stack_tag"):
+        return [(a, b, False)]
+    runs = []
+    for f in range(fr(a), max(fr(a) + 1, fr(b))):
+        st = "+" in cam_out(f / FPS + 0.001)
+        if runs and runs[-1][2] == st:
+            runs[-1][1] = (f + 1) / FPS
+        else:
+            runs.append([f / FPS, (f + 1) / FPS, st])
+    runs[0][0], runs[-1][1] = a, b
+    for i in range(len(runs) - 1, 0, -1):  # a sliver under 0.25 s joins its neighbour instead of flashing
+        if runs[i][1] - runs[i][0] < 0.25:
+            runs[i - 1][1] = runs[i][1]
+            del runs[i]
+    if len(runs) > 1 and runs[0][1] - runs[0][0] < 0.25:
+        runs[1][0] = runs[0][0]
+        del runs[0]
+    return [tuple(r) for r in runs]
 
 
 def final():
@@ -488,13 +723,22 @@ def final():
     reel = f"{TMP}/gfx.webm"
     # Each graphic is first cut out of the reel into its own small lossless clip (FFV1 keeps the transparency), then
     # read with the movie filter inside the graph. Reading 20+ parallel inputs of the reel deadlocked ffmpeg at 1440p.
-    off = 0
-    for k, it in enumerate(items):
-        piece = f"{TMP}/g{k:02d}.mkv"
-        if not (os.path.exists(piece) and _frames(piece) == it["frames"]):
-            subprocess.run([FF, "-v", "error", "-y", "-c:v", "libvpx-vp9", "-i", reel, "-vf", f"select='between(n\\,{off}\\,{off + it['frames'] - 1})',setpts=N/{FPS}/TB",
-                            "-frames:v", str(it["frames"]), "-c:v", "ffv1", "-pix_fmt", "yuva420p", "-an", piece], check=True)
-        off += it["frames"]
+    offs = np.cumsum([0] + [it["frames"] for it in items]).tolist()
+
+    def cut_piece(k):
+        it, off, piece = items[k], offs[k], f"{TMP}/g{k:02d}.mkv"
+        if os.path.exists(piece) and _frames(piece) == it["frames"]:
+            return
+        # LEAN: seek near the graphic (keyframe), then count frames from there; otherwise decode from the start
+        pre = max(0, off - 2 * FPS) if LEAN else 0
+        seek = ["-ss", f"{pre / FPS:.4f}"] if pre else []
+        subprocess.run([FF, "-v", "error", "-y", "-c:v", "libvpx-vp9"] + seek + ["-i", reel, "-vf",
+                        f"select='between(n\\,{off - pre}\\,{off - pre + it['frames'] - 1})',setpts=N/{FPS}/TB",
+                        "-frames:v", str(it["frames"]), "-c:v", "ffv1", "-pix_fmt", "yuva420p", "-an", piece], check=True)
+
+    if not LEAN:  # LEAN cuts each graphic just before the chunk that needs it and deletes it after its last chunk
+        for k in range(len(items)):
+            cut_piece(k)
     # The picture is finished in one-minute chunks, each opening only the graphics that touch it: one graph holding all
     # 40+ graphic clips buffered them ahead and needed ~8 GB of memory (malloc failures, pagefile filling the disk).
     # Chunks are joined without re-encoding, then the audio is added.
@@ -503,9 +747,15 @@ def final():
         ass = f"{TMP}/subs.ass".replace("\\", "/").replace(":", "\\:")
         fonts = os.path.abspath("remotion/public/fonts").replace("\\", "/").replace(":", "\\:")
     step = int(os.environ.get("CHUNK_S", "60")) * FPS
+    if LEAN:
+        seg_files = [f"{TMP}/{ln.strip()[6:-1]}" for ln in open(f"{TMP}/list.txt") if ln.strip()]
+        seg_n = [_frames(x) for x in seg_files]
+        seg_at = np.cumsum([0] + seg_n).tolist()
+        if seg_at[-1] < TOTAL:
+            raise SystemExit(f"segments hold {seg_at[-1]} frames, the timeline needs {TOTAL}")
     # video.mp4 can carry timestamp gaps at segment joins, so seek to each chunk's first frame by its real timestamp
-    pts = sorted(float(x) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time",
-                 "-of", "csv=p=0", f"{TMP}/video.mp4"], capture_output=True, text=True, check=True).stdout.split() if x.strip())
+    pts = [] if LEAN else sorted(float(x.strip(",")) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time",
+                 "-of", "csv=p=0", f"{TMP}/video.mp4"], capture_output=True, text=True, check=True).stdout.split() if x.strip(", "))
     parts = []
     for c, f0 in enumerate(range(0, TOTAL, step)):
         f1 = min(TOTAL, f0 + step)
@@ -514,11 +764,20 @@ def final():
         parts.append(out)
         # -reinit_filter 0: never rebuild the graph mid-stream (it would restart the setpts frame counter).
         # setpts renumbers to an exact frame rate on the global timeline, so graphics and subtitles keep their times.
-        cmd = [FF, "-v", "error", "-y", "-reinit_filter", "0", "-ss", f"{pts[f0] - 0.005:.4f}", "-i", f"{TMP}/video.mp4"]
-        graph, last = [f"[0:v]setpts=(N+{f0})/{FPS}/TB[v0]"], "v0"
+        if LEAN:  # this chunk's own segments, entered frame-exactly (trim counts frames, not timestamps)
+            use = [i for i in range(len(seg_files)) if seg_at[i] < f1 and seg_at[i + 1] > f0]
+            with open(f"{TMP}/chunk_in.txt", "w") as f:
+                f.writelines(f"file '{os.path.basename(seg_files[i])}'\n" for i in use)
+            cmd = [FF, "-v", "error", "-y", "-reinit_filter", "0", "-f", "concat", "-safe", "0", "-i", f"{TMP}/chunk_in.txt"]
+            graph, last = [f"[0:v]trim=start_frame={f0 - seg_at[use[0]]},setpts=(N+{f0})/{FPS}/TB[v0]"], "v0"
+        else:
+            cmd = [FF, "-v", "error", "-y", "-reinit_filter", "0", "-ss", f"{pts[f0] - 0.005:.4f}", "-i", f"{TMP}/video.mp4"]
+            graph, last = [f"[0:v]setpts=(N+{f0})/{FPS}/TB[v0]"], "v0"
         for k, it in enumerate(items):
             if it["at"] + it["frames"] / FPS <= a or it["at"] >= b:
                 continue
+            if LEAN:
+                cut_piece(k)
             piece = f"{TMP}/g{k:02d}.mkv".replace("\\", "/").replace(":", "\\\\:")
             graph.append(f"movie='{piece}',scale={W}:{H},format=yuva420p,setpts=PTS-STARTPTS+{it['at']:.3f}/TB[g{k}]")
             graph.append(f"[{last}][g{k}]overlay=0:0:eof_action=pass:format=auto[o{k}]")
@@ -527,11 +786,18 @@ def final():
             graph.append(f"[{last}]subtitles='{ass}':fontsdir='{fonts}'[s]")
             last = "s"
         graph.append(f"[{last}]format=yuv420p,setpts=PTS-STARTPTS[v]")
-        cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-frames:v", str(f1 - f0), "-c:v", "libx264", "-crf", "16" if not DRAFT else "24",
+        cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-frames:v", str(f1 - f0), "-c:v", "libx264"] + (["-threads", "4", "-x264-params", "rc-lookahead=12"] if LEAN else []) + ["-crf", os.environ.get("FCRF", "16") if not DRAFT else "24",
                 "-preset", "medium" if not DRAFT else "veryfast", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                 "-color_range", "tv", "-an", out]
         if not (REUSE and os.path.exists(out) and _frames(out) == f1 - f0):
             subprocess.run(cmd, check=True)
+        if LEAN:  # graphics and segments wholly before the next chunk are done with
+            for k, it in enumerate(items):
+                if it["at"] + it["frames"] / FPS <= b and os.path.exists(f"{TMP}/g{k:02d}.mkv") and f1 < TOTAL:
+                    os.remove(f"{TMP}/g{k:02d}.mkv")
+            for i in range(len(seg_files)):
+                if seg_at[i + 1] <= f1 and os.path.exists(seg_files[i]) and f1 < TOTAL:
+                    os.remove(seg_files[i])
         print("chunk", c, f0, f1, flush=True)
     with open(f"{TMP}/final_list.txt", "w") as f:
         f.writelines(f"file '{os.path.basename(p)}'\n" for p in parts)
