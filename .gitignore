@@ -96,3 +96,9 @@ logs/
 # Third-party apps checked out locally (OpenReel etc.)
 external/
 node_modules/
+
+# Downloaded third-party tools (Real-ESRGAN, MediaPipe, claude-video-skills); our own tools/*.py are tracked
+tools/*/
+
+# Instagram login cookies for tools/ig_download.py (private)
+tools/ig_cookies.txt
