@@ -66,6 +66,7 @@ def main():
     ap.add_argument("--model", default=None)
     ap.add_argument("--out", default=str(ROOT / "3_subtitles"))
     ap.add_argument("--models", action="store_true")
+    ap.add_argument("--note", default="", help="extra context for the model, e.g. two speakers; adds a speaker field")
     a = ap.parse_args()
     k = api_key()
     if not k: sys.exit("No GEMINI_API_KEY: add a line GEMINI_API_KEY=... to the .env file in the project root")
@@ -88,9 +89,20 @@ def main():
     while getattr(f.state, "name", str(f.state)) == "PROCESSING":
         time.sleep(2); f = client.files.get(name=f.name)
 
-    res = client.models.generate_content(
-        model=model, contents=[f, PROMPT],
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2))
+    prompt = PROMPT
+    if a.note:
+        prompt += ("\n\nCONTEXT: " + a.note + "\nFor every segment also return \"speaker\": a short label for who speaks "
+                   "(keep the labels consistent through the whole file). Split a segment wherever the speaker changes.")
+    res = None
+    for attempt in range(6):          # Gemini is often busy (503): wait and retry
+        try:
+            res = client.models.generate_content(
+                model=model, contents=[f, prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2))
+            break
+        except Exception as ex:
+            if attempt == 5 or not any(c in str(ex) for c in ("503", "UNAVAILABLE", "429", "500")): raise
+            print(f"  busy ({str(ex)[:40]}...), retrying in {30 * (attempt + 1)} s", flush=True); time.sleep(30 * (attempt + 1))
     try: client.files.delete(name=f.name)
     except Exception: pass
     tmp.unlink(missing_ok=True)
@@ -106,7 +118,7 @@ def main():
     def mmss(s): return f"{int(s // 60)}:{s % 60:04.1f}"
     lines = [f"Transcript ({model}) of {src.name}", "", "SUMMARY: " + data.get("summary", ""), ""]
     for s in data.get("segments", []):
-        lines += [f"[{mmss(float(s.get('start', 0)))} - {mmss(float(s.get('end', 0)))}]",
+        lines += [f"[{mmss(float(s.get('start', 0)))} - {mmss(float(s.get('end', 0)))}]" + (f"  {s['speaker']}" if s.get("speaker") else ""),
                   f"  {s.get('tamil', '')}", f"  {s.get('tanglish', '')}", f"  EN: {s.get('english', '')}", ""]
     for key, lab in (("key_lines", "KEY LINES"), ("theme_ideas", "THEME IDEAS"), ("people_places_things", "MENTIONS"), ("unsure", "UNSURE")):
         if data.get(key):
